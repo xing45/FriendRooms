@@ -91,11 +91,10 @@ gogh 4.1.2 联机辅助 mod：**mod 好友 + 好友当前在干嘛 / 在哪个�
 | `avatar_custom.jpg` | 我自定义头像（存在则优先于游戏头像缩略图） |
 | `avatars/<steamid>.png` + `.hash` | 好友头像缓存 + 收到时的 hash |
 | `friendrooms.log` | 本 mod 运行日志（UTF-8） |
-| `cmd.txt` | 开发用命令（读后删，见下） |
 
 ## 协议（SteamNetworkingMessages，channel 7，Reliable；UTF-8 flat JSON）
 
-所有消息都带 `v=1, t=<type>, id=<发送方 SteamID64>`；接收方校验 **Steam 层消息的发送者 SteamID == payload id**，不符丢弃。
+所有消息都带 `v=1, t=<type>, id=<发送方 MeTag>`（`id = SHA256("FriendRooms|id-tag|" + SteamID) 前 16 hex`，不可逆、不是 SteamID 明文）；接收方校验 **`id == TagOf(Steam 层发送者 SteamID)`**，不符丢弃。
 
 | t | 字段 | 说明 |
 |---|---|---|
@@ -136,7 +135,7 @@ presence 字段：`s`=状态（`in_room_public` / `in_room_private` / `editing` 
 - `NativePanel.cs`：入口按钮（克隆 `P_SwitchStatisticsUIShownButtonObject` → `StripLogic` → `LayoutElement.ignoreLayout=true` → `PlaceEntryBeside()` 放到统计按钮右侧 10px，64×64，`_entryActivateAt` 延后 0.2s 激活）；面板画布挂 `CommonCanvas`（scaleF 0.758 校正）；`BuildSig` 变更才重建动态行；场景门 `SceneAllowsPanel()`；HUD 淡出同步。
 - `MyAvatar.cs`：游戏头像缩略图（`AvatarSlotThumbnailImage/{slot}_at.png`）+ 居中裁剪 + 圆形 alpha 遮罩 + JPEG 压缩。
 - `WinDialog.cs`：`GetOpenFileNameW` 系统选图对话框。
-- `NativeUi.cs`：原生好友卡片 + UI 树/场景 dump 工具。
+- `NativeUi.cs`：原生好友卡片。
 
 ## 已知限制 / 待做
 
@@ -156,23 +155,18 @@ dotnet build -c Release -p:GameDir="<gogh 安装目录>"
 ## 文件
 
 - `FriendRooms.csproj`
-- `FriendRoomsMod.cs` — MelonMod 生命周期、Steam 初始化、收发泵、协议派发、好友请求状态机、presence、名字/头像、编辑输入状态、dev 命令、日志
+- `FriendRoomsMod.cs` — MelonMod 生命周期、Steam 初始化、收发泵、协议派发、好友请求状态机、presence、名字/头像、编辑输入状态、日志
 - `SteamInterop.cs` — steam_api64.dll flat P/Invoke
 - `Presence.cs` — 游戏状态采集
 - `FriendStore.cs` — 档案/好友/请求/屏蔽/设置 TSV
 - `PairCode.cs` — 配对码编解码 + 自检
 - `JFlat.cs` — flat JSON
 - `NativePanel.cs` — 原生入口按钮与「好友房间」面板（含原生 TMP 输入框模板扫描/配置/聚焦/IME/UnityExplorer 兼容）
-- `NativeUi.cs` — 原生房间列表好友卡片、UI dump
+- `NativeUi.cs` — 原生房间列表好友卡片
 - `UiKit.cs` — 内嵌原生贴图、找组件/剥逻辑/克隆/按钮与文字样式
 - `MyAvatar.cs` — 游戏头像缩略图/裁剪/圆形遮罩/JPEG
 - `WinDialog.cs` — 系统选图对话框
 - `Assets\*.png` — 原生 UI 贴图
-
-## 开发测试钩子
-
-`<profileDir>/cmd.txt`（每 0.5s 读一次、读后删除；仅本地测试用）：
-`create_room <名>`、`leave_room`、`join <lobbyId>`、`panel`、`open_panel`、`close_panel`、`nui_info`、`set_name <名>`、`avatar <路径>`、`clear_avatar`、`avatar_info`、`add_friend <steamid64>`、`accept_all`、`dump_join_ui`、`dump_tree <物体名> [深度]`。
 
 ## 版本记录
 
