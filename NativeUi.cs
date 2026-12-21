@@ -1,5 +1,6 @@
-using System;
+﻿using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -7,6 +8,7 @@ using System.Text;
 using HarmonyLib;
 using Il2CppInterop.Runtime;
 using Il2CppInterop.Runtime.InteropTypes;
+using Il2CppProject.HomeScene;
 using Il2CppProject.HomeScene.RoomScene;
 using Il2CppProject.HomeScene.RoomScene.FocusParty;
 using Il2CppProject.HomeScene.RoomScene.JoinMultiRoomScene.JoinMultiRoomMultiRoomsListObject;
@@ -16,23 +18,44 @@ using UnityEngine.SceneManagement;
 
 namespace FriendRooms
 {
-    /// <summary>Native-UI helpers for the join multi-room scene (S_JoinMultiRoomScene).</summary>
+    /// <summary>Native-UI helpers for the join multi-room scene (S_JoinMultiRoomScene).
+    /// 0.8.0 removed the old Recent-row injection (old UI gone).
+    /// 0.8.1: the 12-21 game uses JoinMultiRoomBrowseView for the room list; friend public rooms are
+    /// injected at the top of the main "multi rooms" list (JoinMultiRoomMultiRoomsListBehaviour.UpdateCellData,
+    /// identified as the list under JoinMultiRoomBrowseView._multiRooms — not favorites/focus-party lists).
+    /// Also provides the FriendPass multi-room HUD scene check for NativePanel.</summary>
     internal static class NativeUi
     {
         internal const string JoinScene = "S_JoinMultiRoomScene";
+        internal const string FriendPassMultiScene = "S_FriendPassMultiRoomScene";
 
-        // ---- native friend-room cells in the "最新" list (Harmony prefix on JoinMultiRoomMultiRoomsListBehaviour.UpdateCellData) ----
-        private const string HarmonyId = "FriendRooms.nativeui.v1";
-        private static bool _patched;
-        private static int _patchTries;
-        private static double _nextPatchTry;
-        private static double _nextTick;
-        private static object _lastRecent;
-        private static string _lastKey;
-        private static int _injLog, _lastInjN, _dbg;
+        private const string HarmonyId = "FriendRooms.nativeui.v2";
         private const string FriendPrefix = "★好友 ";
+        private static bool _patched;
+        private static int _patchTries, _injLog, _lastInjN, _hitLog;
+        private static double _nextPatchTry, _nextTick;
+        private static object _lastBeh;
+        private static Il2CppSystem.Collections.Generic.List<JoinMultiRoomMultiRoomCellData> _lastData;
+        private static string _lastKey;
+        private static Type _tBrowse;
+        private static Transform _mainRoot;
+        private static readonly Dictionary<string, Type> _typeCache = new Dictionary<string, Type>();
 
         public static bool Patched { get { return _patched; } }
+
+        /// <summary>Multi-room scenes sharing the room HUD layout: S_RoomMultiScene (normal) and
+        /// S_FriendPassMultiRoomScene (FriendPass variant, installer derives from RoomMultiSceneInstaller).</summary>
+        internal static bool IsMultiRoomHudScene(string scn)
+        {
+            return scn == "S_RoomMultiScene" || scn == FriendPassMultiScene;
+        }
+
+        internal static bool IsMultiRoomHudLoaded()
+        {
+            return IsSceneLoaded("S_RoomMultiScene") || IsSceneLoaded(FriendPassMultiScene);
+        }
+
+        // ============================================================ friend rooms in the new join-room list
 
         public static void Tick(FriendRoomsMod m)
         {
@@ -42,7 +65,7 @@ namespace FriendRooms
             _nextTick = now + 0.5;
             if (!_patched)
             {
-                if (_patchTries < 120 && now >= _nextPatchTry)
+                if (_patchTries < 600 && now >= _nextPatchTry)
                 {
                     _nextPatchTry = now + 1.0;
                     TryPatch(m);
@@ -51,26 +74,27 @@ namespace FriendRooms
             }
             if (!IsSceneLoaded(JoinScene))
             {
-                _lastRecent = null;
-                _lastKey = null;
+                _lastBeh = null; _lastData = null; _lastKey = null; _mainRoot = null;
                 return;
             }
+            // drop stale cached root if the scene instance was rebuilt
+            if (_mainRoot != null)
+            {
+                bool ok = false;
+                try { ok = _mainRoot.gameObject != null && _mainRoot.gameObject.scene.IsValid() && _mainRoot.gameObject.scene.name == JoinScene; } catch { }
+                if (!ok) { _mainRoot = null; _lastBeh = null; _lastData = null; _lastKey = null; }
+            }
             if (m.Profile == null) return;
-            try { MyRoomsPanel.Tick(m); } catch { }
             string key = BuildFriendKey(m);
             if (key == _lastKey) return;
             _lastKey = key;
             try
             {
-                var beh = _lastRecent as JoinMultiRoomMultiRoomsListBehaviour;
-                if (beh != null)
+                var beh = _lastBeh as JoinMultiRoomMultiRoomsListBehaviour;
+                if (beh != null && _lastData != null)
                 {
-                    var list = beh._cellDatas;
-                    if (list != null)
-                    {
-                        beh.UpdateCellData(list);
-                        m.Log("fr_cells refresh inj=" + _lastInjN);
-                    }
+                    beh.UpdateCellData(_lastData);
+                    m.Log("fr_cells refresh inj=" + _lastInjN);
                 }
             }
             catch (Exception e) { m.Log("fr_cells refresh_exc " + e.GetType().Name + ": " + e.Message); }
@@ -83,10 +107,117 @@ namespace FriendRooms
             for (int i = 0; i < fr.Count; i++)
             {
                 var f = fr[i];
-                if (f.State == null) continue;
+                if (f == null || f.State == null) continue;
                 sb.Append(f.SteamId).Append(':').Append(f.Online ? '1' : '0').Append(':').Append(f.State.Key()).Append(':').Append(f.Remark ?? "").Append(':').Append(f.DisplayName ?? "").Append(':').Append(f.AvatarName ?? "").Append(';');
             }
             return sb.ToString();
+        }
+
+        private static Type FindTypeByName(string name)
+        {
+            Type t;
+            if (_typeCache.TryGetValue(name, out t) && t != null) return t;
+            for (int pass = 0; pass < 2 && t == null; pass++)
+            {
+                if (pass == 1)
+                {
+                    string[] asms = { "Il2CppDomainAssemblyDefinition", "Il2CppBehaviourAssemblyDefinition", "Il2CppViewAssemblyDefinition", "Il2CppPresenterAssemblyDefinition" };
+                    for (int i = 0; i < asms.Length; i++) { try { Assembly.Load(asms[i]); } catch { } }
+                }
+                Assembly[] all = AppDomain.CurrentDomain.GetAssemblies();
+                for (int i = 0; i < all.Length; i++)
+                {
+                    try { t = all[i].GetType(name, false); } catch { t = null; }
+                    if (t != null) break;
+                }
+            }
+            if (t != null) _typeCache[name] = t;
+            return t;
+        }
+
+        private static object TypedWrapper(Type t, UnityEngine.Object o)
+        {
+            try
+            {
+                if (t == null || o == null) return null;
+                IntPtr p = ((Il2CppObjectBase)o).Pointer;
+                if (p == IntPtr.Zero) return null;
+                return Activator.CreateInstance(t, new object[] { p });
+            }
+            catch { return null; }
+        }
+
+        private static object GetMemberValue(object o, string name)
+        {
+            if (o == null || string.IsNullOrEmpty(name)) return null;
+            try
+            {
+                Type t = o.GetType();
+                const BindingFlags F = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+                var f = t.GetField("<" + name + ">k__BackingField", F); if (f != null) return f.GetValue(o);
+                f = t.GetField(name, F); if (f != null) return f.GetValue(o);
+                var p = t.GetProperty(name, F); if (p != null) return p.GetValue(o);
+            }
+            catch { }
+            return null;
+        }
+
+        private static bool SameObj(UnityEngine.Object a, UnityEngine.Object b)
+        {
+            try
+            {
+                if (a == null || b == null) return false;
+                return ((Il2CppObjectBase)a).Pointer == ((Il2CppObjectBase)b).Pointer;
+            }
+            catch { return false; }
+        }
+
+        private static bool IsUnder(Transform t, Transform root)
+        {
+            try
+            {
+                Transform cur = t;
+                for (int d = 0; cur != null && d < 16; d++)
+                {
+                    if (SameObj(cur, root)) return true;
+                    cur = cur.parent;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static bool IsMainBrowseTransform(Transform t)
+        {
+            try
+            {
+                if (t == null) return false;
+                if (_mainRoot == null)
+                {
+                    if (_tBrowse == null) _tBrowse = FindTypeByName("Il2CppProject.HomeScene.RoomScene.JoinMultiRoomScene.JoinMultiRoomMultiRoomsListObject.JoinMultiRoomBrowseView");
+                    if (_tBrowse == null) return false;
+                    var arr = Resources.FindObjectsOfTypeAll(Il2CppType.From(_tBrowse));
+                    if (arr == null) return false;
+                    for (int i = 0; i < arr.Length; i++)
+                    {
+                        UnityEngine.Object o; try { o = arr[i]; } catch { continue; }
+                        if (o == null) continue;
+                        object typed = TypedWrapper(_tBrowse, o);
+                        if (typed == null) continue;
+                        GameObject go = GetMemberValue(typed, "gameObject") as GameObject;
+                        if (go == null) continue;
+                        string scn = ""; try { scn = go.scene.name ?? ""; } catch { }
+                        if (scn != JoinScene) continue;
+                        Transform mr = GetMemberValue(typed, "_multiRooms") as Transform;
+                        if (mr == null) continue;
+                        _mainRoot = mr;
+                        break;
+                    }
+                }
+                if (_mainRoot == null) return false;
+                return IsUnder(t, _mainRoot);
+            }
+            catch { return false; }
         }
 
         private static void TryPatch(FriendRoomsMod m)
@@ -94,17 +225,12 @@ namespace FriendRooms
             _patchTries++;
             try
             {
-                Type t = null;
-                foreach (Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
-                {
-                    try { t = asm.GetType("Il2CppProject.HomeScene.RoomScene.JoinMultiRoomScene.JoinMultiRoomMultiRoomsListObject.JoinMultiRoomMultiRoomsListBehaviour", false); } catch { }
-                    if (t != null) break;
-                }
+                Type t = FindTypeByName("Il2CppProject.HomeScene.RoomScene.JoinMultiRoomScene.JoinMultiRoomMultiRoomsListObject.JoinMultiRoomMultiRoomsListBehaviour");
                 if (t == null) { if (_patchTries <= 5) m.Log("fr_cells patch_wait type_missing"); return; }
                 MethodInfo target = null;
                 foreach (MethodInfo mi in t.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
                 {
-                    if (mi.Name != null && mi.Name.IndexOf("UpdateCellData", StringComparison.Ordinal) >= 0 && mi.GetParameters().Length == 1) { target = mi; break; }
+                    if (mi.Name == "UpdateCellData" && mi.GetParameters().Length == 1) { target = mi; break; }
                 }
                 if (target == null) { m.Log("fr_cells patch_fail method_missing"); return; }
                 MethodInfo pre = typeof(NativeUi).GetMethod(nameof(PrefixUpdateCellData), BindingFlags.Static | BindingFlags.NonPublic);
@@ -122,40 +248,24 @@ namespace FriendRooms
             {
                 FriendRoomsMod m = FriendRoomsMod.I;
                 if (m == null || !m.Ready || m.Profile == null) return true;
-                bool dbg = _dbg < 3;
-                if (dbg) { _dbg++; try { m.Log("fr_cells prefix enter args=" + (__args == null ? -1 : __args.Length) + " a0=" + (__args != null && __args.Length > 0 && __args[0] != null ? __args[0].GetType().Name : "null") + " inst=" + (__instance == null ? "null" : __instance.GetType().Name)); } catch { } }
+                if (!IsSceneLoaded(JoinScene)) return true;
                 if (__args == null || __args.Length < 1 || __args[0] == null) return true;
-
-                // only the top "最新" (Recent) row: walk up a few ancestors looking for MultiRoomsLayout_Recent
-                string chain = "";
-                bool isRecent = false;
-                try
+                Component comp = __instance as Component;
+                if (comp == null) return true;
+                Transform tr = null; try { tr = comp.transform; } catch { }
+                if (tr == null || !IsMainBrowseTransform(tr)) return true;
+                if (_hitLog < 6)
                 {
-                    var comp = __instance as Component;
-                    if (comp != null)
-                    {
-                        var cur = comp.transform;
-                        for (int d = 0; d < 5 && cur != null; d++)
-                        {
-                            string nm = "";
-                            try { nm = cur.name ?? ""; } catch { }
-                            chain += nm + "/";
-                            if (nm == "MultiRoomsLayout_Recent") isRecent = true;
-                            cur = cur.parent;
-                        }
-                    }
+                    _hitLog++;
+                    try { m.Log("fr_cells list_hit go=" + tr.name + " scene=" + (tr.gameObject.scene.name ?? "") + " n=" + ((__args[0] as IList) != null ? ((IList)__args[0]).Count : -1)); } catch { }
                 }
-                catch { }
-                if (dbg) { try { m.Log("fr_cells prefix chain=" + chain + " recent=" + (isRecent ? 1 : 0)); } catch { } }
-                if (!isRecent) return true;
-                _lastRecent = __instance;
 
                 var typed = __args[0] as Il2CppSystem.Collections.Generic.List<JoinMultiRoomMultiRoomCellData>;
                 IList il = __args[0] as IList;
                 if (typed == null && il == null) return true;
 
                 var friends = m.Profile.Friends;
-                var desired = new System.Collections.Generic.HashSet<string>();
+                var desired = new HashSet<string>();
                 for (int fi = 0; fi < friends.Count; fi++)
                 {
                     var f = friends[fi];
@@ -169,7 +279,7 @@ namespace FriendRooms
                 void RemoveAt(int k) { try { if (typed != null) typed.RemoveAt(k); else il.RemoveAt(k); } catch { } }
                 void Insert0(JoinMultiRoomMultiRoomCellData c) { if (typed != null) typed.Insert(0, c); else il.Insert(0, c); }
 
-                // 1) drop stale fr_cells (friend left room / offline / removed)
+                // 1) drop stale friend cards (friend left room / offline / removed)
                 for (int k = Count() - 1; k >= 0; k--)
                 {
                     var cd = GetAt(k) as JoinMultiRoomMultiRoomCellData;
@@ -179,7 +289,7 @@ namespace FriendRooms
                     if (cd.LobbyId == null || !desired.Contains(cd.LobbyId)) RemoveAt(k);
                 }
 
-                // 2) inject current friend rooms at the top (reverse order so the first friend ends up at index 0)
+                // 2) inject current friend rooms at the top (reverse so the first friend ends up at index 0)
                 int injected = 0;
                 for (int fi = friends.Count - 1; fi >= 0; fi--)
                 {
@@ -200,13 +310,12 @@ namespace FriendRooms
                         nativeIdx = k;
                     }
                     if (exists) continue;
-                    if (nativeIdx >= 0) RemoveAt(nativeIdx); // replace the native card for the same lobby with our friend-marked card
+                    if (nativeIdx >= 0) RemoveAt(nativeIdx); // replace the native card for the same lobby
 
-                    string who = !string.IsNullOrEmpty(f.Remark) ? f.Remark : (!string.IsNullOrEmpty(f.DisplayName) ? f.DisplayName : (!string.IsNullOrEmpty(f.AvatarName) ? f.AvatarName : FriendRoomsMod.ShortId(f.SteamId)));
+                    string who = !string.IsNullOrEmpty(f.Remark) ? f.Remark : (!string.IsNullOrEmpty(f.DisplayName) ? f.DisplayName : (!string.IsNullOrEmpty(f.AvatarName) ? f.AvatarName : ("好友#" + (fi + 1))));
                     string rn = f.State.RoomName ?? "";
                     string title = FriendPrefix + who + " · " + rn;
 
-                    // extra lobby data from Steam (thumbnail + file size) so the card looks like a native one
                     string thumb = "";
                     long fsize = 0;
                     try
@@ -231,7 +340,8 @@ namespace FriendRooms
                         cell = new JoinMultiRoomMultiRoomCellData(
                             JoinMultiRoomMultiRoomCellType.Normal, lid, title,
                             f.State.Cur, f.State.Max, thumb ?? "", fsize, default(Il2CppSystem.DateTime), f.State.Items,
-                            false, false, false, null, FocusPartyEventState.Ended, rid);
+                            false, false, false, null, FocusPartyEventState.Ended, rid,
+                            false, MultiRoomEntryRoute.List);
                     }
                     catch (Exception e) { m.Log("fr_cells ctor_exc " + e.GetType().Name + ": " + e.Message); break; }
 
@@ -242,15 +352,21 @@ namespace FriendRooms
                     {
                         injected++;
                         if (_injLog < 8)
-                            m.Log("fr_cells inject lobby=" + lid + " title=\"" + title + "\" cur=" + f.State.Cur + "/" + f.State.Max + " items=" + f.State.Items + " fs=" + fsize + " thumb=" + (string.IsNullOrEmpty(thumb) ? 0 : 1));
+                        {
+                            _injLog++;
+                            m.Log("fr_cells inject lobby=" + lid + " title=\"" + title + "\" cur=" + f.State.Cur + "/" + f.State.Max + " items=" + f.State.Items + " fs=" + fsize + " thumb=" + ((thumb ?? "").Length > 0 ? 1 : 0));
+                        }
                     }
                 }
                 _lastInjN = injected;
-                if (injected > 0) _injLog++;
+                _lastBeh = __instance;
+                _lastData = typed;
             }
             catch (Exception e) { try { FriendRoomsMod.I.Log("fr_cells prefix_exc " + e.GetType().Name + ": " + e.Message); } catch { } }
             return true;
         }
+
+        // ============================================================ scene helpers + UI dump
 
         public static bool IsSceneLoaded(string name)
         {

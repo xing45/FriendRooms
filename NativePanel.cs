@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using MelonLoader;
 using Il2CppInterop.Runtime;
 using Il2CppTMPro;
 using UnityEngine;
@@ -35,6 +36,9 @@ namespace FriendRooms
         private static CanvasGroup _hudCg, _panelCg;
         private static Transform _entryStats;
         private static double _entryFixUntil;
+        private static double _entryFollowAt;
+        private static float _entrySize = 64f;
+        private static bool _entryDiagFinal;
         private static int _hudVisLogged = -1;
 
         private static string TrySceneName(Transform t)
@@ -42,7 +46,22 @@ namespace FriendRooms
             try { return t != null ? (t.gameObject.scene.name ?? "") : ""; } catch { return ""; }
         }
 
-        /// <summary>Place the entry button right beside the stats button (same anchors/pivot/size, 10px gap) — kept out of the HLG.</summary>
+        /// <summary>d0.7.10: place the entry button right of the stats button by WORLD corners converted to the parent's
+        /// local rect (game update changed the top-left HUD layout so stats.anchoredPosition no longer matches the screen
+        /// position; old cloned-anchoredPosition math put us ~35px too high and the clone's first Image was the 24px icon
+        /// instead of a 64px disc, so the dark background vanished).</summary>
+        /// <summary>0.8.3: RectTransform.GetWorldCorners takes Il2CppStructArray&lt;Vector3&gt;; passing a managed
+        /// Vector3[] only fills a temporary copy (always read back as 0,0). Use TransformPoint on the rect's local
+        /// corners instead (single-point TransformPoint works fine via interop).</summary>
+        private static void RectWorldCorners4(RectTransform rt, out Vector3 bl, out Vector3 br, out Vector3 tr, out Vector3 tl)
+        {
+            Rect r = rt.rect;
+            bl = rt.TransformPoint(new Vector3(r.xMin, r.yMin, 0f));
+            br = rt.TransformPoint(new Vector3(r.xMax, r.yMin, 0f));
+            tr = rt.TransformPoint(new Vector3(r.xMax, r.yMax, 0f));
+            tl = rt.TransformPoint(new Vector3(r.xMin, r.yMax, 0f));
+        }
+
         private static void PlaceEntryBeside()
         {
             try
@@ -51,13 +70,178 @@ namespace FriendRooms
                 RectTransform srt = _entryStats.GetComponent<RectTransform>();
                 RectTransform ert = _entry.GetComponent<RectTransform>();
                 if (srt == null || ert == null) return;
-                Vector2 ap = srt.anchoredPosition;
-                Vector2 sd = srt.sizeDelta;
-                ert.anchorMin = srt.anchorMin;
-                ert.anchorMax = srt.anchorMax;
-                ert.pivot = srt.pivot;
-                ert.sizeDelta = sd;
-                ert.anchoredPosition = new Vector2(ap.x + sd.x + 10f, ap.y);
+                float ew = 64f;
+                try { float sw = srt.rect.width; if (sw > 24f && sw < 120f) ew = sw; } catch { }
+                _entrySize = ew;
+                ert.anchorMin = new Vector2(0.5f, 0.5f);
+                ert.anchorMax = new Vector2(0.5f, 0.5f);
+                ert.pivot = new Vector2(0.5f, 0.5f);
+                ert.sizeDelta = new Vector2(ew, ew);
+                bool placed = false;
+                try
+                {
+                    Transform p = _entry.transform.parent;
+                    RectTransform prt = p != null ? p.GetComponent<RectTransform>() : null;
+                    if (prt != null)
+                    {
+                        RectWorldCorners4(srt, out Vector3 sbl, out Vector3 sbr, out Vector3 str2, out Vector3 stl);
+                        Vector3 wr = (str2 + sbr) * 0.5f;   // stats right edge middle (world)
+                        Vector3 wl = (sbl + stl) * 0.5f;
+                        Vector3 wt = (stl + str2) * 0.5f;
+                        Vector3 wb = (sbl + sbr) * 0.5f;
+                        Vector3 wc = (wl + wr) * 0.5f;
+                        float ww = (wr - wl).magnitude, wh = (wt - wb).magnitude;
+                        if (ww > 4f && wh > 4f)
+                        {
+                            Vector3 lr = prt.InverseTransformPoint(wr);
+                            Vector3 lc = prt.InverseTransformPoint(wc);
+                            Vector2 rc = prt.rect.center;
+                            Vector2 ap = new Vector2(lr.x + 10f + ew * 0.5f - rc.x, lc.y - rc.y);
+                            ert.anchoredPosition = ap;
+                            placed = true;
+                        }
+                    }
+                }
+                catch { }
+                if (!placed)
+                {
+                    // 0.8.2: in the new multi-room HUD (S_FriendPassMultiRoomScene / S_RoomMultiScene) the old stats
+                    // button slot is hidden (inactive, 0x64, anchored at the parent's bottom-left), so the old slot
+                    // fallback put the entry next to the left-side To-Do shortcut. Anchor to the room-info plate
+                    // (P_MultiRoomFocusPartyInfoUI, fallback MultiRoomInfoUI) -> top bar, right after the room plate.
+                    try
+                    {
+                        Transform par = _entry.transform.parent;
+                        RectTransform prt = par != null ? par.GetComponent<RectTransform>() : null;
+                        if (prt != null)
+                        {
+                            Transform plate = FindDeep(par, "P_MultiRoomFocusPartyInfoUI");
+                            if (plate == null) plate = FindDeep(par, "MultiRoomInfoUI");
+                            RectTransform art = plate != null ? plate.GetComponent<RectTransform>() : null;
+                            if (art != null && art.gameObject.activeInHierarchy)
+                            {
+                                RectWorldCorners4(art, out Vector3 abl, out Vector3 abr, out Vector3 atr, out Vector3 atl);
+                                Vector3 al = (abl + atl) * 0.5f;
+                                Vector3 ar = (atr + abr) * 0.5f;
+                                Vector3 at2 = (atl + atr) * 0.5f;
+                                Vector3 ab2 = (abl + abr) * 0.5f;
+                                float aw = (ar - al).magnitude, ah = (at2 - ab2).magnitude;
+                                if (aw > 20f && ah > 8f)
+                                {
+                                    Vector3 across = (al + ar + at2 + ab2) * 0.25f;
+                                    Vector3 lr = prt.InverseTransformPoint(ar);
+                                    Vector3 lc = prt.InverseTransformPoint(across);
+                                    Vector2 rc = prt.rect.center;
+                                    ert.anchorMin = new Vector2(0.5f, 0.5f);
+                                    ert.anchorMax = new Vector2(0.5f, 0.5f);
+                                    ert.pivot = new Vector2(0.5f, 0.5f);
+                                    ert.sizeDelta = new Vector2(ew, ew);
+                                    ert.anchoredPosition = new Vector2(lr.x + 10f + ew * 0.5f - rc.x, lc.y - rc.y);
+                                    placed = true;
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                }
+                if (!placed)
+                {
+                    // d0.7.11: the updated game's P_SwitchStatisticsUIShownButtonObject is 64x0 (sizeDelta/rect height 0,
+                    // world corners all zero - the native stats button is collapsed in the new top-left HUD).
+                    // Inheriting stats.sizeDelta gave FR_EntryButton a 64x0 rect -> dark disc invisible, 32x32 icon drawn
+                    // on the 0-height centre line above the red box. Always keep our own square size (ew x ew).
+                    Vector2 ap = srt.anchoredPosition;
+                    float sw = srt.sizeDelta.x;
+                    ert.anchorMin = srt.anchorMin;
+                    ert.anchorMax = srt.anchorMax;
+                    ert.pivot = srt.pivot;
+                    ert.sizeDelta = new Vector2(ew, ew);
+                    ert.anchoredPosition = new Vector2(ap.x + (sw > 24f && sw < 120f ? sw : ew) + 10f, ap.y);
+                }
+            }
+            catch { }
+        }
+
+        private static void DiagnoseEntry(FriendRoomsMod m, string phase)
+        {
+            try
+            {
+                string scn = "";
+                string sp = "-", ep = "-";
+                try { if (_entryStats != null) sp = PathOf(_entryStats, out scn); } catch { }
+                try { if (_entry != null) ep = PathOf(_entry.transform, out scn); } catch { }
+                string ss = "-", es = "-", ps = "-";
+                string an = "-";
+                try
+                {
+                    if (_entry != null)
+                    {
+                        Transform par2 = _entry.transform.parent;
+                        Transform plate = FindDeep(par2, "P_MultiRoomFocusPartyInfoUI");
+                        if (plate == null) plate = FindDeep(par2, "MultiRoomInfoUI");
+                        if (plate != null)
+                        {
+                            RectTransform art2 = plate.GetComponent<RectTransform>();
+                            RectWorldCorners4(art2, out Vector3 qbl, out Vector3 qbr, out Vector3 qtr, out Vector3 qtl);
+                            an = plate.name + " rect=" + (art2 != null ? art2.rect.width.ToString("0") + "x" + art2.rect.height.ToString("0.0") : "?") +
+                                 " act=" + (plate.gameObject.activeInHierarchy ? 1 : 0) +
+                                 " w=" + ((qtr - qtl).magnitude).ToString("0") + " h=" + ((qtl - qbl).magnitude).ToString("0") +
+                                 " wBL=" + qbl.x.ToString("0") + "," + qbl.y.ToString("0") + " wTR=" + qtr.x.ToString("0") + "," + qtr.y.ToString("0");
+                        }
+                    }
+                }
+                catch { }
+                try
+                {
+                    if (_entryStats != null)
+                    {
+                        RectTransform srt = _entryStats.GetComponent<RectTransform>();
+                        RectWorldCorners4(srt, out Vector3 sbl, out Vector3 sbr, out Vector3 str2, out Vector3 stl);
+                        ss = "ap=" + srt.anchoredPosition.x.ToString("0.0", CultureInfo.InvariantCulture) + "," + srt.anchoredPosition.y.ToString("0.0", CultureInfo.InvariantCulture) +
+                            " sd=" + srt.sizeDelta.x.ToString("0.0", CultureInfo.InvariantCulture) + "x" + srt.sizeDelta.y.ToString("0.0", CultureInfo.InvariantCulture) +
+                            " rect=" + srt.rect.width.ToString("0.0", CultureInfo.InvariantCulture) + "x" + srt.rect.height.ToString("0.0", CultureInfo.InvariantCulture) +
+                            " amin=" + srt.anchorMin.x.ToString("0.0", CultureInfo.InvariantCulture) + "," + srt.anchorMin.y.ToString("0.0", CultureInfo.InvariantCulture) +
+                            " amax=" + srt.anchorMax.x.ToString("0.0", CultureInfo.InvariantCulture) + "," + srt.anchorMax.y.ToString("0.0", CultureInfo.InvariantCulture) +
+                            " piv=" + srt.pivot.x.ToString("0.0", CultureInfo.InvariantCulture) + "," + srt.pivot.y.ToString("0.0", CultureInfo.InvariantCulture) +
+                            " wBL=" + sbl.x.ToString("0") + "," + sbl.y.ToString("0") + " wTR=" + str2.x.ToString("0") + "," + str2.y.ToString("0");
+                        Transform pp = _entryStats.parent;
+                        if (pp != null)
+                        {
+                            RectTransform prt = pp.GetComponent<RectTransform>();
+                            ps = "parent=" + pp.name + " prt=" + (prt != null ? prt.rect.width.ToString("0") + "x" + prt.rect.height.ToString("0") + " piv=" + prt.pivot.x.ToString("0.0") + "," + prt.pivot.y.ToString("0.0") : "-") +
+                                 " hlg=" + (pp.GetComponent<HorizontalLayoutGroup>() != null ? 1 : 0) + " vlg=" + (pp.GetComponent<VerticalLayoutGroup>() != null ? 1 : 0);
+                        }
+                    }
+                    if (_entry != null)
+                    {
+                        RectTransform ert = _entry.GetComponent<RectTransform>();
+                        RectWorldCorners4(ert, out Vector3 ebl, out Vector3 ebr, out Vector3 etr, out Vector3 etl);
+                        es = "ap=" + ert.anchoredPosition.x.ToString("0.0", CultureInfo.InvariantCulture) + "," + ert.anchoredPosition.y.ToString("0.0", CultureInfo.InvariantCulture) +
+                            " sd=" + ert.sizeDelta.x.ToString("0.0", CultureInfo.InvariantCulture) + "x" + ert.sizeDelta.y.ToString("0.0", CultureInfo.InvariantCulture) +
+                            " wBL=" + ebl.x.ToString("0") + "," + ebl.y.ToString("0") + " wTR=" + etr.x.ToString("0") + "," + etr.y.ToString("0") +
+                            " act=" + (_entry.activeInHierarchy ? 1 : 0) + " parent=" + (_entry.transform.parent != null ? _entry.transform.parent.name : "-");
+                    }
+                }
+                catch { }
+                string spr = "circle=" + (UiKit.SpCircle != null ? 1 : 0) + (UiKit.SpCircle != null ? ":" + UiKit.SpCircle.name : "") +
+                             " users=" + (UiKit.SpUsers != null ? 1 : 0) + (UiKit.SpUsers != null ? ":" + UiKit.SpUsers.name : "");
+                string ic = "";
+                try
+                {
+                    if (_entry != null)
+                    {
+                        var imgs = _entry.GetComponentsInChildren<Image>(true);
+                        for (int i = 0; imgs != null && i < imgs.Length && i < 5; i++)
+                        {
+                            Image im = imgs[i];
+                            if (im == null) continue;
+                            ic += " [img" + i + " n=" + im.gameObject.name + " en=" + (im.enabled ? 1 : 0) + " sp=" + (im.sprite != null ? im.sprite.name : "null") +
+                                  " r=" + im.rectTransform.rect.width.ToString("0") + "x" + im.rectTransform.rect.height.ToString("0") +
+                                  " col=" + im.color.r.ToString("0.00") + "/" + im.color.g.ToString("0.00") + "/" + im.color.b.ToString("0.00") + "/" + im.color.a.ToString("0.00") + "]";
+                        }
+                    }
+                }
+                catch { }
             }
             catch { }
         }
@@ -186,7 +370,7 @@ namespace FriendRooms
                     act = sc.name ?? "";
                 }
                 catch { }
-                if (!string.IsNullOrEmpty(act) && act != "S_RoomScene" && act != "S_RoomMultiScene") return false;
+                if (!string.IsNullOrEmpty(act) && act != "S_RoomScene" && !NativeUi.IsMultiRoomHudScene(act)) return false;
                 if (NativeUi.IsSceneLoaded("S_RoomEditScene") || NativeUi.IsSceneLoaded("S_JoinMultiRoomScene") || NativeUi.IsSceneLoaded("S_CreateMultiRoomScene")
                     || NativeUi.IsSceneLoaded("S_DiaryScene") || NativeUi.IsSceneLoaded("S_SettingsScene") || NativeUi.IsSceneLoaded("S_SelectRoomSlotScene")
                     || NativeUi.IsSceneLoaded("S_AvatarCustomScene") || NativeUi.IsSceneLoaded("S_AvatarTopScene") || NativeUi.IsSceneLoaded("S_MyItemsScene")
@@ -344,7 +528,7 @@ namespace FriendRooms
                     if (lt == 0) score += 5;                            // single line
                     if (common) score += 3;
                     if (selfName == "InputField (TMP)") score += 3;
-                    if (scene == "S_RoomScene" || scene == "S_RoomMultiScene") score += 15;
+                    if (scene == "S_RoomScene" || NativeUi.IsMultiRoomHudScene(scene)) score += 15;
                     if (activeGo) score += 2;
                     if (ct == 7 || it == 2) score -= 60;                // Password / masked: last resort only
                     string info = scene + " :: " + path + " :: " + FieldProps(f) + " active=" + (activeGo ? 1 : 0) + " score=" + score;
@@ -891,7 +1075,12 @@ namespace FriendRooms
                 {
                     try { _entry.SetActive(true); } catch { }
                 }
-                if (_entry != null && _entryStats != null && now < _entryFixUntil) PlaceEntryBeside();
+                if (_entry != null && _entryStats != null)
+                {
+                    if (now < _entryFixUntil) PlaceEntryBeside();
+                    else if (now >= _entryFollowAt) { _entryFollowAt = now + 0.5; PlaceEntryBeside(); }
+                    if (!_entryDiagFinal && now >= _entryFixUntil) { _entryDiagFinal = true; DiagnoseEntry(m, "final"); }
+                }
                 // window-fitted panel scale: re-evaluate whenever the game window is resized
                 if (_panelRt != null && (Screen.width != _fitW || Screen.height != _fitH)) FitPanel(m, true);
                 // native input-field template: pick a plain text TMP_InputField from the loaded scenes (throttled; re-scans until one is captured)
@@ -899,7 +1088,7 @@ namespace FriendRooms
                 if (_inputTpl == null && _panel != null && now >= _nextTplScan)
                 {
                     _nextTplScan = now + 1.5;
-                    if (NativeUi.IsSceneLoaded("S_RoomScene") || NativeUi.IsSceneLoaded("S_RoomMultiScene")) ScanInputTemplates(m, false);
+                    if (NativeUi.IsSceneLoaded("S_RoomScene") || NativeUi.IsMultiRoomHudLoaded()) ScanInputTemplates(m, false);
                 }
                 if (_addField != null && (_addField.gameObject == null || !UiKit.Alive(_addField.gameObject))) { _addField = null; _addFocusAt = 0; _addFocusTries = 0; }
                 if (_panel != null && _addField == null && _addHost != null && _inputTpl != null) EnsureAddFriendField(m);
@@ -982,7 +1171,7 @@ namespace FriendRooms
                 {
                     string sn = "";
                     try { sn = g.scene.name ?? ""; } catch { }
-                    if (sn == "S_RoomScene" || sn == "S_RoomMultiScene") return g.transform;
+                    if (sn == "S_RoomScene" || NativeUi.IsMultiRoomHudScene(sn)) return g.transform;
                 }
             }
             catch { }
@@ -999,7 +1188,7 @@ namespace FriendRooms
                         string nm = ""; try { nm = t.name ?? ""; } catch { }
                         if (nm != "P_RoomTopLeftMenuObject") continue;
                         bool ok = false;
-                        try { var sc = t.gameObject.scene; ok = sc.IsValid() && sc.isLoaded && (sc.name == "S_RoomScene" || sc.name == "S_RoomMultiScene"); } catch { }
+                        try { var sc = t.gameObject.scene; ok = sc.IsValid() && sc.isLoaded && (sc.name == "S_RoomScene" || NativeUi.IsMultiRoomHudScene(sc.name)); } catch { }
                         if (!ok) continue;
                         return t;
                     }
@@ -1030,8 +1219,8 @@ namespace FriendRooms
 
         private static void TryEnsure(FriendRoomsMod m)
         {
-            // entry button + window only live in the own-room HUD (S_RoomScene); other scenes (multi-room HUD has a different
-            // canvas/scaler) must never rebuild them
+            // entry button + window live in the room HUD (S_RoomScene / S_RoomMultiScene / S_FriendPassMultiRoomScene);
+            // other full-screen scenes must never rebuild them
             if (!SceneAllowsPanel()) return;
             UiKit.EnsureSprites();
             UiKit.WarmTypes();
@@ -1040,7 +1229,7 @@ namespace FriendRooms
             try
             {
                 string scn = menu.gameObject.scene.name ?? "";
-                if (scn != "S_RoomScene" && scn != "S_RoomMultiScene") return;
+                if (scn != "S_RoomScene" && !NativeUi.IsMultiRoomHudScene(scn)) return;
             }
             catch { }
             Transform stats = null;
@@ -1104,13 +1293,80 @@ namespace FriendRooms
                     }
                 }
 
-                GameObject clone = UiKit.CloneInactive(stats, parent, EntryName);
-                if (clone == null) { LogOnce(m, "entryfail", "entry clone failed"); return; }
-                UiKit.StripLogic(clone);
-                try { var vlg = clone.GetComponent<VerticalLayoutGroup>(); if (vlg != null) Object.Destroy(vlg); } catch { }
-                try { var csf = clone.GetComponent<ContentSizeFitter>(); if (csf != null) Object.Destroy(csf); } catch { }
-                // take our entry out of the HUD's HorizontalLayoutGroup so its 64x64 rect + gap stay exactly as we place them
-                // (in the multi-room HUD the stats button carries a LayoutElement; without ignoreLayout the HLG shrinks us to 0 width)
+                // d0.7.10/0.7.11: stop cloning P_SwitchStatisticsUIShownButtonObject. After the game update its first Image was the
+                // 24px icon (not a 64px dark disc) and its anchoredPosition no longer matched the layout, so the clone showed
+                // two white icons poking above the HUD with no dark background. Build our own round button instead:
+                // 64x64 dark disc (SpCircle, generated fallback) + centered 32x32 SpUsers icon, positioned by PlaceEntryBeside
+                // from the stats button's world corners.
+                _entrySize = 64f;
+                GameObject clone = new GameObject(EntryName);
+                clone.AddComponent<RectTransform>();
+                clone.transform.SetParent(parent, false);
+                RectTransform rt = clone.GetComponent<RectTransform>();
+                try { rt.localScale = Vector3.one; rt.localRotation = Quaternion.identity; } catch { }
+                Image bgImg = clone.AddComponent<Image>();
+                if (UiKit.SpCircle != null)
+                {
+                    bgImg.sprite = UiKit.SpCircle;
+                    bgImg.type = Image.Type.Simple;
+                    bgImg.preserveAspect = true;
+                }
+                bgImg.color = new Color(0f, 24f / 255f, 38f / 255f, 229f / 255f);
+                bgImg.raycastTarget = true;
+                int iconSwapped = 1;
+                Sprite iconSprite = UiKit.SpUsers;
+                if (iconSprite == null)
+                {
+                    try
+                    {
+                        var simgs = stats.GetComponentsInChildren<Image>(true);
+                        for (int i = 0; simgs != null && i < simgs.Length; i++)
+                        {
+                            Image sim = simgs[i];
+                            if (sim == null) continue;
+                            Sprite osp = null; try { osp = sim.sprite; } catch { }
+                            if (osp != null) { iconSprite = osp; break; }
+                        }
+                    }
+                    catch { }
+                }
+                if (iconSprite != null)
+                {
+                    GameObject igo = new GameObject("FR_EntryIcon");
+                    igo.AddComponent<RectTransform>();
+                    igo.transform.SetParent(clone.transform, false);
+                    RectTransform irt = igo.GetComponent<RectTransform>();
+                    irt.anchorMin = new Vector2(0.5f, 0.5f);
+                    irt.anchorMax = new Vector2(0.5f, 0.5f);
+                    irt.pivot = new Vector2(0.5f, 0.5f);
+                    irt.anchoredPosition = Vector2.zero;
+                    irt.sizeDelta = new Vector2(32f, 32f);
+                    Image iimg = igo.AddComponent<Image>();
+                    iimg.sprite = iconSprite;
+                    iimg.type = Image.Type.Simple;
+                    iimg.preserveAspect = true;
+                    iimg.color = Color.white;
+                    iimg.raycastTarget = false;
+                    iconSwapped = 2;
+                }
+                Button btn = clone.AddComponent<Button>();
+                btn.targetGraphic = bgImg;
+                btn.transition = Selectable.Transition.ColorTint;
+                try
+                {
+                    ColorBlock cb = btn.colors;
+                    cb.normalColor = Color.white;
+                    cb.highlightedColor = new Color(1.25f, 1.25f, 1.25f, 1f);
+                    cb.pressedColor = new Color(0.75f, 0.75f, 0.75f, 1f);
+                    cb.selectedColor = Color.white;
+                    cb.disabledColor = new Color(0.6f, 0.6f, 0.6f, 0.6f);
+                    cb.fadeDuration = 0.08f;
+                    btn.colors = cb;
+                    btn.onClick.RemoveAllListeners();
+                    btn.onClick.AddListener((UnityAction)(() => Toggle(FriendRoomsMod.I, "entry")));
+                    btn.interactable = true;
+                }
+                catch { }
                 bool ignoreSet = false;
                 try
                 {
@@ -1121,74 +1377,15 @@ namespace FriendRooms
                 catch { }
                 try { clone.transform.SetSiblingIndex(stats.GetSiblingIndex() + 1); } catch { }
                 _entryStats = stats;
-                _entryFixUntil = m.Now + 1.2;
-                PlaceEntryBeside();
-                RectTransform rt = clone.GetComponent<RectTransform>();
-                int iconSwapped = 0;
-                try
-                {
-                    var imgs = clone.GetComponentsInChildren<Image>(true);
-                    Image bgImg = null;
-                    for (int i = 0; imgs != null && i < imgs.Length; i++)
-                    {
-                        Image im = imgs[i];
-                        if (im == null) continue;
-                        Sprite old = null; try { old = im.sprite; } catch { }
-                        if (old == null) continue;
-                        if (bgImg == null)
-                        {
-                            // dark round disc (same look/color as the native round HUD buttons) + small native multi-user icon on top
-                            bgImg = im;
-                            if (UiKit.SpCircle != null)
-                            {
-                                im.sprite = UiKit.SpCircle;
-                                im.type = Image.Type.Simple;
-                                im.preserveAspect = true;
-                                im.color = new Color(0f, 24f / 255f, 38f / 255f, 229f / 255f);
-                            }
-                            else im.color = Color.white;
-                            im.raycastTarget = true;
-                            iconSwapped++;
-                        }
-                        else im.enabled = false;
-                    }
-                    if (bgImg != null && UiKit.SpUsers != null)
-                    {
-                        Transform host = bgImg.transform;
-                        GameObject igo = new GameObject("FR_EntryIcon");
-                        RectTransform irt = igo.AddComponent<RectTransform>();
-                        igo.transform.SetParent(host, false);
-                        irt.anchorMin = new Vector2(0.5f, 0.5f);
-                        irt.anchorMax = new Vector2(0.5f, 0.5f);
-                        irt.pivot = new Vector2(0.5f, 0.5f);
-                        irt.anchoredPosition = Vector2.zero;
-                        irt.sizeDelta = new Vector2(32f, 32f);
-                        Image iimg = igo.AddComponent<Image>();
-                        iimg.sprite = UiKit.SpUsers;
-                        iimg.type = Image.Type.Simple;
-                        iimg.preserveAspect = true;
-                        iimg.color = Color.white;
-                        iimg.raycastTarget = false;
-                        iconSwapped++;
-                    }
-                }
-                catch { }
-                Button btn = null;
-                try { btn = clone.GetComponentInChildren<Button>(true); } catch { }
-                if (btn != null)
-                {
-                    try
-                    {
-                        btn.onClick.RemoveAllListeners();
-                        btn.onClick.AddListener((UnityAction)(() => Toggle(FriendRoomsMod.I, "entry")));
-                        btn.interactable = true;
-                    }
-                    catch { }
-                }
                 _entry = clone;
-                try { _entryRt = UiKit.FindOn<RectTransform>(clone); } catch { }
-                _entryActivateAt = m.Now + 0.2; // wait for deferred Destroy of stripped logic components
+                try { _entryRt = rt; } catch { }
+                _entryFixUntil = m.Now + 3.0;
+                _entryFollowAt = 0;
+                _entryDiagFinal = false;
+                PlaceEntryBeside();
+                _entryActivateAt = m.Now + 0.05;
                 m.Log("nui entry built scene=" + (TrySceneName(stats) ?? "?") + " icon=" + iconSwapped + " btn=" + (btn != null ? 1 : 0) + " tpl=" + (_tplGo != null ? 1 : 0) + " ignoreLayout=" + (ignoreSet ? 1 : 0));
+                DiagnoseEntry(m, "built");
             }
             catch (Exception e) { LogOnce(m, "entryerr", "entry err " + e.GetType().Name + ": " + e.Message); }
         }

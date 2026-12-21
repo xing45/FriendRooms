@@ -21,7 +21,7 @@ using UnityEngine.InputSystem.LowLevel;
 using Il2CppProject.HomeScene.RoomScene.Variables;
 using Il2CppTanitakaTech.StateVariable;
 
-[assembly: MelonInfo(typeof(FriendRooms.FriendRoomsMod), "FriendRooms", "0.7.8", "XingMang")]
+[assembly: MelonInfo(typeof(FriendRooms.FriendRoomsMod), "FriendRooms", "0.8.4", "XingMang")]
 [assembly: MelonGame("gogh Japan", "gogh")]
 
 namespace FriendRooms
@@ -44,8 +44,6 @@ namespace FriendRooms
 
         private IntPtr _user, _msgs;
         private Callback<SteamNetworkingMessagesSessionRequest_t> _cbReq;
-        private StreamWriter _logFile;
-        private readonly object _logLock = new object();
         private readonly IntPtr[] _msgPtrs = new IntPtr[16];
 
         private PresenceInfo _lastSent;
@@ -86,13 +84,7 @@ namespace FriendRooms
             catch { return "0000000000000000"; }
         }
 
-        internal void Log(string s)
-        {
-            if (!Verbose) return;
-            string line = "[" + DateTime.UtcNow.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture) + "][FR] " + s;
-            try { MelonLogger.Msg("[FR] " + s); } catch { }
-            try { lock (_logLock) { if (_logFile != null) _logFile.WriteLine(line); } } catch { }
-        }
+        internal void Log(string s) { }   // 0.8.4: 静音（分享版不输出任何 mod 日志）
 
         internal void Toast(string s)
         {
@@ -114,7 +106,7 @@ namespace FriendRooms
             I = this;
             try { Native.InstallResolver(); } catch { }
             int fail = PairCode.SelfTest(out string detail);
-            Log("boot ver=0.7.8 codec_fail=" + fail + " " + detail);
+            Log("boot ver=0.8.4 codec_fail=" + fail + " " + detail);
         }
 
         public override void OnUpdate()
@@ -138,8 +130,8 @@ namespace FriendRooms
 
                 TickDevCmd(now);
                 PumpIncoming();
-                NativeUi.Tick(this);
                 NativePanel.Tick(this);
+                try { NativeUi.Tick(this); } catch { }
                 TickAvatar(now);
                 TickTextInput(now);
                 if (now >= _nextPresenceTick) { _nextPresenceTick = now + 0.5; TickPresence(now); }
@@ -197,18 +189,7 @@ namespace FriendRooms
                     baseDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "gogh");
                 DataDir = Path.Combine(Path.Combine(Path.Combine(baseDir, "FriendRooms"), "profiles"), MeStr);
                 try { Directory.CreateDirectory(DataDir); } catch { }
-                try { Verbose = File.Exists(Path.Combine(DataDir, "verbose.flag")); } catch { Verbose = false; }
-                if (Verbose)
-                {
-                    try
-                    {
-                        string lp = Path.Combine(DataDir, "friendrooms.log");
-                        var fs = new FileStream(lp, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
-                        _logFile = new StreamWriter(fs, new UTF8Encoding(false));
-                        _logFile.AutoFlush = true;
-                    }
-                    catch { }
-                }
+                Verbose = false;   // 0.8.4: 静音——不读 verbose.flag、不写 friendrooms.log
 
                 Profile = Profile.LoadOrCreate(Me, DataDir);
                 _nextPing = now + Math.Max(10, Profile.Settings.PingSeconds);

@@ -7,7 +7,23 @@ gogh 4.1.2 联机辅助 mod：**mod 好友 + 好友当前在干嘛 / 在哪个�
 - 事件驱动：上线 `hello` → 对方回 `state_res`；状态变化发 `state`；退出 `bye`；60s 一次 `ping/pong` 做兜底活性（可关）。
 - 隐私：**界面与协议里都不出现 SteamID、Steam 昵称**；展示用自己设置的名字 + 头像，未设置时显示「好友 #N」。
 
-## 当前版本 0.7.8 功能
+> **2026-12-21 兼容**：游戏更新后 `JoinMultiRoomMultiRoomCellData` 构造函数加长（`UsesFriendPass=false`、`Route=MultiRoomEntryRoute.History`），0.7.9 适配；修 `MissingMethodException at FriendRooms.NativeUi.PrefixUpdateCellData`。
+
+> **2026-12-21 HUD 入口修复（0.7.10）**：游戏更新后克隆 `P_SwitchStatisticsUIShownButtonObject` 背景识别错位/错对象；入口改为自建 64×64 深色圆底（`SpCircle`，嵌入 PNG 失败时程序化生成白圆）+ 32×32 多用户图标，定位改为 stats 世界角点→父局部坐标（右缘 +10px，垂直居中），每 0.5s 跟随；默认输出 `[FriendRooms][hud]` 诊断。
+
+> **2026-12-21 0.7.11**：新版 `P_SwitchStatisticsUIShownButtonObject` 的 `sizeDelta`/`rect` 为 64×0（world corners 全 0）；0.7.10 的 fallback 继承了它的 0 高度导致入口 64×0（黑底不可见、图标在顶部）。0.7.11 fallback 固定 `ew×ew` (64×64)，x 仍 = stats.x + 64 + 10（红框位置），y = stats.y。
+
+> **2026-12-21 0.8.4（静音分享版）**：按要求关闭全部 mod 日志：`Log()` 改为空实现（不再 `MelonLogger.Msg("[FR] ...")`、不再写 `friendrooms.log`）；`TryInit` 不再读 `verbose.flag`、不创建日志文件（删 `_logFile`/`_logLock`）；`NativePanel.DiagnoseEntry` 的 `MelonLogger.Msg("[FriendRooms][hud] ...")` 移除。分享包 `FriendRooms_0.8.4`（已删 0.8.3 分享目录）。
+
+> **2026-12-21 0.8.3（入口定位真正生效：GetWorldCorners 数组陷阱）**：0.8.2 实测位置没变——`RectTransform.GetWorldCorners` 的 interop 签名是 `Il2CppStructArray<Vector3>`，传托管 `Vector3[]` 只会填临时副本，读回全是 0（日志 `wBL=0,0 wTR=0,0` 即此因），所以 stats/房间名牌的世界角点路径一直被判无效而落到旧 fallback。0.8.3 新增 `RectWorldCorners4(rt)` 用 `rt.TransformPoint(rect.xMin/xMax/yMin/yMax)` 单点取四角，stats 路径、房间名牌路径（`P_MultiRoomFocusPartyInfoUI`）和 `DiagnoseEntry`（新增 `anchor:` 行）全部换掉 `GetWorldCorners`。
+
+> **2026-12-21 0.8.2（多人房 HUD 入口位置修正）**：0.8.1 在 `S_FriendPassMultiRoomScene` 里入口已出现，但跑到左侧 To-Do 按钮旁边——新多人房 HUD 的旧统计按钮槽 `Body/P_SwitchStatisticsUIShownButtonObject` 是隐藏的（inactive、0×64、锚在 Body 左下角），旧 fallback 按它的 anchors 放到了左下。0.8.2 在 `PlaceEntryBeside` 中：stats 槽无有效尺寸时，改找同父下的房间信息牌 `P_MultiRoomFocusPartyInfoUI`（兜底 `MultiRoomInfoUI`），按它右缘中点 +10px、垂直居中放到顶栏房间名牌右侧（红框位置）；自家房间 `BuddyUIArea` 仍走原槽位 fallback。
+
+> **2026-12-21 0.8.1（FriendPass 多人房 HUD 入口 + 新多人房间列表好友卡）**：① `NativePanel` 的 HUD 场景判定加入 `S_FriendPassMultiRoomScene`（12-21 新 FriendPass 多人房场景；`FriendPassMultiRoomSceneInstaller : RoomMultiSceneInstaller`，HUD 同构），修创建/进入多人房后左上角没有双人图标入口；② 新联机列表 `S_JoinMultiRoomScene` / `JoinMultiRoomBrowseView` 恢复好友公开房卡片：Harmony prefix `JoinMultiRoomMultiRoomsListBehaviour.UpdateCellData(List<JoinMultiRoomMultiRoomCellData>)`，用 `JoinMultiRoomBrowseView._multiRooms` 祖先判定只注入主「多人房间」列表（不碰收藏/专注派对），好友公开房以「★好友 名字 · 房名」插到最前（同 lobby 原生卡片替换），`Route = MultiRoomEntryRoute.List`；`NativeUi.Tick` 每 0.5s 按好友状态变化重刷。
+
+> **2026-12-21 0.8.0**：游戏 12-21 更新换了新的「多人游戏」联机房间列表（`JoinMultiRoomBrowseView` 等；旧 UI 的 `SearchMultiRoomWindow` / `MultiRoomListLayout` / `MultiRoomsLayout_Recent` 在 12-21 bundle 里已不存在）。按要求**移除自建的「好友所在房间」列表（`MyRoomsPanel.cs`）和旧「最新」行好友卡片注入（`NativeUi` 的 Harmony prefix `PrefixUpdateCellData`、`NativeUi.Tick`）**；好友在公开房时仍可在 FriendRooms 好友面板里点「加入」。
+
+## 当前版本 0.8.0 功能
 
 - **全原生 UI（uGUI），无 IMGUI**：
   - 房间左上角 HUD 顶栏、统计（图表）按钮右侧内置入口按钮（克隆原生按钮 + 原生多用户图标 `T_Icon_OtherUsersAvatar`，与统计按钮同锚点，间隔 10px）；自家房间 `S_RoomScene` 与联机房间 `S_RoomMultiScene` 都有。
@@ -36,7 +52,7 @@ gogh 4.1.2 联机辅助 mod：**mod 好友 + 好友当前在干嘛 / 在哪个�
 - 好友列表：圆形头像 + 自选名/备注名/「好友 #N」+ 状态文字；「加入」（对方在公开房时）/「备注」/「拉黑」/「删除」；超过 6 位分页（上一页/下一页）。
 - 备注：行内原生输入框（中文输入法可用，≤48 字，写入 `friends.tsv`）。
 - 好友管理：「删除」通知 `friend_del` 互相移除；「拉黑」移除好友+写入 `blocked.tsv`+通知 `friend_res block`；「已拉黑」区可解除。
-- **原生房间列表好友卡片**：打开游戏原生「多人房间」界面（`S_JoinMultiRoomScene`）时，在顶部「最新」行最前插入好友公开房的原生卡片「★好友 <备注/名字> · <房名>」（原生 FancyScrollRect 单元格，带缩略图/人数/件数/大小；同 lobby 的原生普通卡片被替换避免重复）；点击走原生「房间信息 → 加入」流程；好友离开/离线自动更新。
+- **（0.8.0 已移除）原生房间列表好友卡片**（旧 UI；12-21 新房间列表已无「最新」行）：打开游戏原生「多人房间」界面（`S_JoinMultiRoomScene`）时，在顶部「最新」行最前插入好友公开房的原生卡片「★好友 <备注/名字> · <房名>」（原生 FancyScrollRect 单元格，带缩略图/人数/件数/大小；同 lobby 的原生普通卡片被替换避免重复）；点击走原生「房间信息 → 加入」流程；好友离开/离线自动更新。
 - 状态文字：`房主 · 公开房「房名」 n/m`、`客机 · 公开房…`、`在私人房间`、`正在编辑房间`、`在自己的房间`、`在主界面`、`在线/离线`。**0.7.1 状态颜色**：`在自己的房间` / `正在编辑房间` = 绿色；联机中（`公开房` / `在私人房间`，即 in_room_public / in_room_private）= 黄色；离线 / 主界面 / 在线 = 默认灰白。
 
 ## 原生文本输入（名字 / 备注）
@@ -123,7 +139,7 @@ presence 字段：`s`=状态（`in_room_public` / `in_room_private` / `editing` 
 - **开房**：`MoveToRoomMultiSceneRequest.RequestAsOwner(lobbyName, "", 8, true, false, WhenAllPlayersLeft, 0, AnyoneOpen, 0, AnyoneOpen, 0, 空int表, 空string表, false)` → 通过 Zenject DI（`ProjectContext.Instance.Container` + 各 SceneContext.Container）`Resolve(IRequestPusher<MoveToRoomMultiSceneRequest>)` → `PushRequest`。
 - **加入**：`MoveToRoomMultiSceneRequest.RequestAsJoiner(lobbyId, 0, -1)` → 同一个 DI pusher → `PushRequest`。**不要先自己调 `JoinRoomAsync`**，也不要直调 `CreateRoomAsync`（只会建空壳大厅，客机被踢回 Home）。
 
-### 原生「最新」好友卡片的实现（4.1.2 实测）
+### （0.8.0 已移除）原生「最新」好友卡片的实现（4.1.2 实测）
 
 - Harmony prefix 挂在 `JoinMultiRoomMultiRoomsListBehaviour.UpdateCellData(List<JoinMultiRoomMultiRoomCellData>)`（`NativeUi.cs`）；只处理祖先链带 `MultiRoomsLayout_Recent` 的列表行为。
 - 先清掉过期的 `★好友` 卡片；把在线好友的公开房构造成 `new JoinMultiRoomMultiRoomCellData(Normal, lobbyId, "★好友 <who> · <房名>", cur, max, thumbnailUrl, fileSizeBytes, default(DateTime), items, false,false,false, null, FocusPartyEventState.Ended, new MultiUserRoomId(rid))` 插到最前，并移除同 lobby 的原生普通卡片；缩略图/文件大小来自 Steam 大厅数据 `PreviewImageUrl` / `FileSizeBytes`。

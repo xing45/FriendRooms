@@ -84,7 +84,13 @@ namespace FriendRooms
             if (!Alive(SpPill)) { SpPill = EmbeddedSprite("FriendRooms.Assets.T_AmbientMenu_Outside_3Button.png", new Vector4(80f, 0f, 80f, 0f)); any = true; }
             if (!Alive(SpUsers)) { SpUsers = EmbeddedSprite("FriendRooms.Assets.T_Icon_OtherUsersAvatar.png", Vector4.zero); any = true; }
             if (!Alive(SpCloseX)) { SpCloseX = EmbeddedSprite("FriendRooms.Assets.T_CloseIcon.png", Vector4.zero); any = true; }
-            if (!Alive(SpCircle)) { SpCircle = EmbeddedSprite("FriendRooms.Assets.T_WhiteCircle.png", Vector4.zero); any = true; }
+            if (!Alive(SpCircle))
+            {
+                SpCircle = EmbeddedSprite("FriendRooms.Assets.T_WhiteCircle.png", Vector4.zero);
+                // d0.7.10: fallback to a generated white disc if the embedded PNG fails to decode (game update)
+                if (!Alive(SpCircle)) SpCircle = MakeWhiteCircle();
+                any = true;
+            }
             if (!Alive(SpWhitePill)) { SpWhitePill = MakeWhitePill(); any = true; }
             if (!Alive(SpAvatarBg)) { SpAvatarBg = EmbeddedSprite("FriendRooms.Assets.T_UserIcon_BG_Circle.png", Vector4.zero); any = true; }
             if (!Alive(SpAvatarDummy)) { SpAvatarDummy = EmbeddedSprite("FriendRooms.Assets.T_UserIcon_Dummy.png", Vector4.zero); any = true; }
@@ -98,6 +104,43 @@ namespace FriendRooms
                 }
                 catch { }
             }
+        }
+
+        /// <summary>Generated white disc (64x64 RGBA, 4x4 supersampled) - fallback for T_WhiteCircle (tinted dark for HUD round buttons).</summary>
+        private static Sprite MakeWhiteCircle()
+        {
+            try
+            {
+                const int W = 64, H = 64; const float R = 32f;
+                Texture2D tex = new Texture2D(W, H, TextureFormat.RGBA32, false);
+                Color32[] px = new Color32[W * H];
+                for (int y = 0; y < H; y++)
+                {
+                    for (int x = 0; x < W; x++)
+                    {
+                        int cov = 0;
+                        for (int sy = 0; sy < 4; sy++)
+                        {
+                            for (int sx = 0; sx < 4; sx++)
+                            {
+                                float fx = x + (sx + 0.5f) / 4f - R;
+                                float fy = y + (sy + 0.5f) / 4f - R;
+                                if (fx * fx + fy * fy <= (R - 0.6f) * (R - 0.6f)) cov++;
+                            }
+                        }
+                        byte a = (byte)(cov * 255 / 16);
+                        px[y * W + x] = new Color32(255, 255, 255, a);
+                    }
+                }
+                tex.SetPixels32(px);
+                tex.Apply(false, false);
+                tex.name = "FR_WhiteCircle";
+                tex.hideFlags = HideFlags.HideAndDontSave;
+                Sprite sp = Sprite.Create(tex, new Rect(0f, 0f, W, H), new Vector2(0.5f, 0.5f), 100f, 0, SpriteMeshType.FullRect, Vector4.zero);
+                if (sp != null) sp.hideFlags = HideFlags.HideAndDontSave;
+                return sp;
+            }
+            catch { return null; }
         }
 
         /// <summary>Plain white rounded pill (96x48, 9-slice border 24/0/24/0) — primary buttons without the star end-caps.</summary>
